@@ -21,6 +21,8 @@
  * (lo mapea DiagramCanvas, F46).
  */
 
+import { Fragment } from 'react';
+
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
 
 import type { ClaseUML } from '@/types';
@@ -60,7 +62,7 @@ export function ClassNode({ data, selected }: NodeProps<ClassNodeType>) {
   return (
     <div
       className={[
-        'min-w-[200px] max-w-[280px] rounded-md border-2 bg-surface-900 text-surface-100 shadow-lg',
+        'min-w-[200px] max-w-[280px] rounded-none border-2 bg-surface-900 text-surface-100 shadow-lg',
         selected
           ? 'border-brand-500 ring-2 ring-brand-500/30'
           : 'border-surface-600',
@@ -71,29 +73,44 @@ export function ClassNode({ data, selected }: NodeProps<ClassNodeType>) {
           : undefined
       }
     >
-      {/* Handles para relaciones */}
-      <Handle
-        type="target"
-        position={Position.Top}
-        className="!h-2 !w-2 !border-surface-900 !bg-surface-500"
-      />
-      <Handle
-        type="source"
-        position={Position.Bottom}
-        className="!h-2 !w-2 !border-surface-900 !bg-surface-500"
-      />
-      <Handle
-        type="target"
-        position={Position.Left}
-        id="left"
-        className="!h-2 !w-2 !border-surface-900 !bg-surface-500"
-      />
-      <Handle
-        type="source"
-        position={Position.Right}
-        id="right"
-        className="!h-2 !w-2 !border-surface-900 !bg-surface-500"
-      />
+      {/* Handles para relaciones — INVISIBLES y en los 4 lados (fix v2,
+          igual que el Ciclo 1): cada lado acepta conexiones de SALIDA
+          (source) y de ENTRADA (target), de modo que se puede iniciar o
+          recibir una relación desde cualquier punto del rectángulo. El
+          punto de anclaje exacto lo calcula RelationshipEdge como la
+          intersección de la recta entre centros con el borde de la clase
+          (anclaje flotante UML 2.5.1), así que la línea siempre une las
+          caras más cercanas y no depende de un handle fijo. */}
+      {[Position.Top, Position.Bottom, Position.Left, Position.Right].map(
+        (pos) => {
+          const idLado =
+            pos === Position.Top
+              ? 'top'
+              : pos === Position.Bottom
+                ? 'bottom'
+                : pos === Position.Left
+                  ? 'left'
+                  : 'right';
+          return (
+            <Fragment key={idLado}>
+              <Handle
+                type="source"
+                position={pos}
+                id={`src-${idLado}`}
+                className="!h-2.5 !w-2.5 !border-0 !bg-transparent !opacity-0"
+                isConnectableStart
+              />
+              <Handle
+                type="target"
+                position={pos}
+                id={`tgt-${idLado}`}
+                className="!h-2.5 !w-2.5 !border-0 !bg-transparent !opacity-0"
+                isConnectableEnd
+              />
+            </Fragment>
+          );
+        },
+      )}
 
       {/* -------- Cabecera: estereotipo + nombre -------- */}
       <div className="border-b border-surface-700 px-3 py-2 text-center">

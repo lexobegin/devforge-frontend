@@ -14,6 +14,7 @@ export {
   selectCantidadConectados,
   selectColaboradorPorId,
 } from './colaboracionStore';
+export { useCanalStore } from './canalStore';
 export { useUIStore, toast } from './uiStore';
 
 // Re-exportar tipos útiles
@@ -24,6 +25,10 @@ export type {
 export type {
   ColaboradorConectado,
 } from './colaboracionStore';
+
+export type {
+  MensajeCanal,
+} from './canalStore';
 
 export type {
   Theme,

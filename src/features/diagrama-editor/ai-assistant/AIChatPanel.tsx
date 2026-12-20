@@ -188,6 +188,11 @@ function MessageBubble({
   disabled: boolean;
 }) {
   const esUsuario = mensaje.role === 'user';
+  // Canal grupal (CU16, v2): las burbujas de OTROS desarrolladores y las
+  // del Agente Dev muestran el autor; las propias no (ya están alineadas
+  // a la derecha con el color de "yo").
+  const mostrarAutor =
+    !esUsuario || (mensaje.autor !== undefined && mensaje.autor !== '');
 
   return (
     <div className={`flex ${esUsuario ? 'justify-end' : 'justify-start'}`}>
@@ -199,6 +204,16 @@ function MessageBubble({
             : 'border border-surface-800 bg-surface-900 text-surface-200',
         ].join(' ')}
       >
+        {mostrarAutor && (
+          <p
+            className={[
+              'mb-1 text-[10px] font-semibold uppercase tracking-wider',
+              esUsuario ? 'text-brand-200/80' : 'text-brand-400',
+            ].join(' ')}
+          >
+            {esUsuario ? mensaje.autor : (mensaje.autor ?? 'Agente Dev')}
+          </p>
+        )}
         <p className="whitespace-pre-wrap break-words">{mensaje.texto}</p>
 
         {/* Acciones propuestas */}
@@ -259,11 +274,11 @@ function EmptyChat() {
         </svg>
       </div>
       <p className="text-sm font-medium text-surface-200">
-        Asistente de IA
+        Canal del Agente Dev
       </p>
       <p className="max-w-[220px] text-xs text-surface-500">
-        Pedile a la IA que cree clases, agregue atributos o modifique el
-        diagrama en lenguaje natural.
+        Chat GRUPAL del diagrama: los desarrolladores y el Agente Dev
+        conversan acá; todos ven los mensajes y las respuestas en vivo.
       </p>
     </div>
   );

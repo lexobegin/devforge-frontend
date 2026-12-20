@@ -3,8 +3,8 @@
  * Canvas principal del editor colaborativo.
  *
  * Usa React Flow (@xyflow/react) con:
- * - Nodos personalizados: ClassNode
- * - Aristas personalizadas: RelationshipEdge
+ * - Nodos personalizados: ClassNode + InterfaceNode (v1 UML 2.5.1)
+ * - Aristas personalizadas: RelationshipEdge (líneas rectas + markers)
  * - Modos: select / add-class / add-relation / add-interface
  * - Drag & drop de nodos (persiste pos_x/pos_y al soltar, cuantizados a
  *   2 decimales igual que PosicionLienzo del backend)
@@ -48,9 +48,10 @@ import {
   useUIStore,
   toast,
 } from '@/store';
-import type { ClaseUML, Id } from '@/types';
+import type { ClaseUML, Id, InterfazUML } from '@/types';
 import CanvasToolbar from './CanvasToolbar';
 import ClassNode from './ClassNode';
+import InterfaceNode from './InterfaceNode';
 import RelationshipEdge from './RelationshipEdge';
 
 // ======================================================================
@@ -58,6 +59,7 @@ import RelationshipEdge from './RelationshipEdge';
 // ======================================================================
 const nodeTypes = {
   classNode: ClassNode,
+  interfaceNode: InterfaceNode,
 };
 
 const edgeTypes = {
@@ -67,6 +69,7 @@ const edgeTypes = {
 /** Prefijos de los ids de nodo/edge de React Flow (los pone este archivo). */
 const PREFIJO_CLASE = 'clase-';
 const PREFIJO_REL = 'rel-';
+const PREFIJO_IFACE = 'iface-';
 
 // ======================================================================
 // Componente interno (ya dentro del Provider)
@@ -76,6 +79,7 @@ function DiagramCanvasInner() {
 
   // Store del diagrama
   const clases = useDiagramaStore((s) => s.clases);
+  const interfaces = useDiagramaStore((s) => s.interfaces);
   const relaciones = useDiagramaStore((s) => s.relaciones);
   const seleccion = useDiagramaStore((s) => s.seleccion);
   const modoEditor = useDiagramaStore((s) => s.modoEditor);
@@ -85,6 +89,9 @@ function DiagramCanvasInner() {
   const actualizarClase = useDiagramaStore((s) => s.actualizarClase);
   const crearClase = useDiagramaStore((s) => s.crearClase);
   const crearRelacion = useDiagramaStore((s) => s.crearRelacion);
+  const moverInterfaz = useDiagramaStore((s) => s.moverInterfaz);
+  const actualizarInterfaz = useDiagramaStore((s) => s.actualizarInterfaz);
+  const crearInterfaz = useDiagramaStore((s) => s.crearInterfaz);
 
   // Colaboradores conectados (para mostrar sus selecciones)
   const colaboradores = useColaboracionStore((s) => s.conectados);
@@ -99,28 +106,48 @@ function DiagramCanvasInner() {
   // ------------------------------------------------------------------
   // Derivar nodos y edges desde el store
   // ------------------------------------------------------------------
-  const nodes: Node[] = useMemo(
-    () =>
-      clases.map((c) => {
-        // ¿Algún colaborador tiene esta clase seleccionada?
-        const colab = colaboradores.find(
-          (co) => co.seleccion?.tipo === 'clase' && co.seleccion.id === c.id
-        );
-        return {
-          id: `${PREFIJO_CLASE}${c.id}`,
-          type: 'classNode',
-          position: { x: Number(c.pos_x), y: Number(c.pos_y) },
-          data: {
-            clase: c,
-            seleccionadaPor: colab
-              ? { color: colab.color, nombre: colab.nombre }
-              : null,
-          },
-          selected: seleccion?.tipo === 'clase' && seleccion.id === c.id,
-        };
-      }),
-    [clases, seleccion, colaboradores]
-  );
+  const nodes: Node[] = useMemo(() => {
+    const nodosClase: Node[] = clases.map((c) => {
+      // ¿Algún colaborador tiene esta clase seleccionada?
+      const colab = colaboradores.find(
+        (co) => co.seleccion?.tipo === 'clase' && co.seleccion.id === c.id
+      );
+      return {
+        id: `${PREFIJO_CLASE}${c.id}`,
+        type: 'classNode',
+        position: { x: Number(c.pos_x), y: Number(c.pos_y) },
+        data: {
+          clase: c,
+          seleccionadaPor: colab
+            ? { color: colab.color, nombre: colab.nombre }
+            : null,
+        },
+        selected: seleccion?.tipo === 'clase' && seleccion.id === c.id,
+      };
+    });
+
+    // Interfaces en el lienzo (v1 UML 2.5.1): nodo propio, sin edges
+    // (las relaciones solo conectan clases, contrato del modelo).
+    const nodosInterfaz: Node[] = interfaces.map((i) => {
+      const colab = colaboradores.find(
+        (co) => co.seleccion?.tipo === 'interfaz' && co.seleccion.id === i.id
+      );
+      return {
+        id: `${PREFIJO_IFACE}${i.id}`,
+        type: 'interfaceNode',
+        position: { x: Number(i.pos_x), y: Number(i.pos_y) },
+        data: {
+          interfaz: i,
+          seleccionadaPor: colab
+            ? { color: colab.color, nombre: colab.nombre }
+            : null,
+        },
+        selected: seleccion?.tipo === 'interfaz' && seleccion.id === i.id,
+      };
+    });
+
+    return [...nodosClase, ...nodosInterfaz];
+  }, [clases, interfaces, seleccion, colaboradores]);
 
   const edges: Edge[] = useMemo(
     () =>
@@ -135,6 +162,11 @@ function DiagramCanvasInner() {
           multiplicidad_origen: r.multiplicidad_origen,
           multiplicidad_destino: r.multiplicidad_destino,
           nombre_asociacion: r.nombre_asociacion,
+          rol_origen: r.rol_origen,
+          rol_destino: r.rol_destino,
+          // Tabla intermedia M:N (clase de asociación, UML 2.5.1 §11.5):
+          // RelationshipEdge dibuja su línea discontinua al punto medio.
+          clase_asociacion_id: r.clase_asociacion_id ?? null,
         },
         selected: seleccion?.tipo === 'relacion' && seleccion.id === r.id,
       })),
@@ -148,23 +180,40 @@ function DiagramCanvasInner() {
     (changes: NodeChange[]) => {
       for (const change of changes) {
         if (change.type === 'position' && change.position && change.id) {
-          const claseId = change.id.replace(PREFIJO_CLASE, '');
-          moverClase(claseId, change.position.x, change.position.y);
+          if (change.id.startsWith(PREFIJO_IFACE)) {
+            const ifaceId = change.id.replace(PREFIJO_IFACE, '');
+            moverInterfaz(ifaceId, change.position.x, change.position.y);
+          } else {
+            const claseId = change.id.replace(PREFIJO_CLASE, '');
+            moverClase(claseId, change.position.x, change.position.y);
+          }
         } else if (change.type === 'select' && change.id) {
-          const claseId = change.id.replace(PREFIJO_CLASE, '');
-          if (change.selected) {
-            setSeleccion({ tipo: 'clase', id: claseId });
-          } else if (
-            seleccion?.tipo === 'clase' &&
-            seleccion.id === claseId
-          ) {
-            // Deselección: limpiar el store si apuntaba a este nodo.
-            setSeleccion(null);
+          if (change.id.startsWith(PREFIJO_IFACE)) {
+            const ifaceId = change.id.replace(PREFIJO_IFACE, '');
+            if (change.selected) {
+              setSeleccion({ tipo: 'interfaz', id: ifaceId });
+            } else if (
+              seleccion?.tipo === 'interfaz' &&
+              seleccion.id === ifaceId
+            ) {
+              setSeleccion(null);
+            }
+          } else {
+            const claseId = change.id.replace(PREFIJO_CLASE, '');
+            if (change.selected) {
+              setSeleccion({ tipo: 'clase', id: claseId });
+            } else if (
+              seleccion?.tipo === 'clase' &&
+              seleccion.id === claseId
+            ) {
+              // Deselección: limpiar el store si apuntaba a este nodo.
+              setSeleccion(null);
+            }
           }
         }
       }
     },
-    [moverClase, setSeleccion, seleccion]
+    [moverClase, moverInterfaz, setSeleccion, seleccion]
   );
 
   const onEdgesChange = useCallback(
@@ -189,17 +238,25 @@ function DiagramCanvasInner() {
   // Al soltar un nodo tras un drag → persistir en backend
   const onNodeDragStop = useCallback(
     (_event: globalThis.MouseEvent | TouchEvent, node: Node) => {
-      const claseId = node.id.replace(PREFIJO_CLASE, '');
-      const clase = clases.find((c) => c.id === claseId);
-      if (!clase) return;
       // Cuantizar a 2 decimales igual que PosicionLienzo del backend
       // (evita el ruido flotante tipo 12.300000000000001)
       const pos_x = Math.round(node.position.x * 100) / 100;
       const pos_y = Math.round(node.position.y * 100) / 100;
+
+      if (node.id.startsWith(PREFIJO_IFACE)) {
+        const ifaceId = node.id.replace(PREFIJO_IFACE, '');
+        moverInterfaz(ifaceId, pos_x, pos_y);
+        void actualizarInterfaz(ifaceId, { pos_x, pos_y });
+        return;
+      }
+
+      const claseId = node.id.replace(PREFIJO_CLASE, '');
+      const clase = clases.find((c) => c.id === claseId);
+      if (!clase) return;
       moverClase(claseId, pos_x, pos_y);
       void actualizarClase(claseId, { pos_x, pos_y });
     },
-    [clases, moverClase, actualizarClase]
+    [clases, moverClase, actualizarClase, moverInterfaz, actualizarInterfaz]
   );
 
   // Conectar dos nodos → crear relación
@@ -213,13 +270,13 @@ function DiagramCanvasInner() {
       const origenId: Id = connection.source.replace(PREFIJO_CLASE, '');
       const destinoId: Id = connection.target.replace(PREFIJO_CLASE, '');
       try {
-        const relacionCreada = await crearRelacion({
+        await crearRelacion({
           id_clase_origen: origenId,
           id_clase_destino: destinoId,
           tipo_relacion: 'ASOCIACION',
         });
-        // FIX F58: relación COMPLETA (los campos nuleables incluidos).
-        emisores.evento?.('relation_created', { ...relacionCreada });
+        // La difusión WS (relation_created) la hace el diagramaStore al
+        // confirmar la REST — emisión centralizada en el store (v1).
         toast.success('Relación creada');
       } catch (err) {
         toast.error(
@@ -227,34 +284,51 @@ function DiagramCanvasInner() {
         );
       }
     },
-    [crearRelacion, emisores]
+    [crearRelacion]
   );
 
-  // Click en el canvas vacío → crear clase (si modo add-class)
+  // Click en el canvas vacío → crear clase o interfaz (según el modo)
   const onPaneClick = useCallback(
     async (event: ReactMouseEvent) => {
-      if (modoEditor !== 'add-class') return;
+      if (modoEditor !== 'add-class' && modoEditor !== 'add-interface') {
+        return;
+      }
 
       const position = screenToFlowPosition({
         x: event.clientX,
         y: event.clientY,
       });
+      const pos = {
+        pos_x: Math.round(position.x * 100) / 100,
+        pos_y: Math.round(position.y * 100) / 100,
+      };
 
+      // -------- Modo interfaz (v1 UML 2.5.1) --------
+      if (modoEditor === 'add-interface') {
+        const nombre = window.prompt('Nombre de la nueva interfaz:', 'NuevaInterfaz');
+        if (!nombre || !nombre.trim()) return;
+        try {
+          await crearInterfaz({ nombre: nombre.trim(), ...pos });
+          // La difusión WS (interface_created) la hace el diagramaStore.
+          toast.success(`Interfaz "${nombre.trim()}" creada`);
+          setModoEditor('select');
+        } catch (err) {
+          toast.error(
+            err instanceof Error ? err.message : 'No se pudo crear la interfaz'
+          );
+        }
+        return;
+      }
+
+      // -------- Modo clase --------
       const nombre = window.prompt('Nombre de la nueva clase:', 'NuevaClase');
       if (!nombre || !nombre.trim()) return;
 
       try {
-        const claseCreada = await crearClase({
-          nombre: nombre.trim(),
-          pos_x: Math.round(position.x * 100) / 100,
-          pos_y: Math.round(position.y * 100) / 100,
-        });
-        // FIX F58: se emite la clase COMPLETA (respuesta REST de crearClase).
-        // Antes solo { id, nombre, pos_x, pos_y } → el compañero insertaba
-        // una clase sin atributos/operaciones y ClassNode crasheaba con
-        // "Cannot read properties of undefined (reading 'length')".
-        emisores.evento?.('class_created', { ...claseCreada });
-
+        await crearClase({ nombre: nombre.trim(), ...pos });
+        // FIX F58 + v1: la difusión WS (class_created) con la clase
+        // COMPLETA la hace el diagramaStore al confirmar la REST —
+        // emisión centralizada (cubre también AIImageUpload).
         toast.success(`Clase "${nombre.trim()}" creada`);
         setModoEditor('select');
       } catch (err) {
@@ -263,7 +337,7 @@ function DiagramCanvasInner() {
         );
       }
     },
-    [modoEditor, screenToFlowPosition, crearClase, setModoEditor, emisores]
+    [modoEditor, screenToFlowPosition, crearClase, crearInterfaz, setModoEditor]
   );
 
   // ------------------------------------------------------------------
@@ -332,7 +406,10 @@ function DiagramCanvasInner() {
           position="bottom-left"
           nodeColor={(n) => {
             const c = (n.data as { clase?: ClaseUML })?.clase;
-            return c?.es_abstracta ? '#4f46e5' : '#475569';
+            if (c) return c.es_abstracta ? '#4f46e5' : '#475569';
+            const i = (n.data as { interfaz?: InterfazUML })?.interfaz;
+            if (i) return '#0ea5e9';
+            return '#475569';
           }}
           className="!bg-surface-900 !border-surface-800"
         />

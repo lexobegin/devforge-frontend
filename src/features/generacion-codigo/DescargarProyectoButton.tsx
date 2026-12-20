@@ -75,7 +75,12 @@ export function DescargarProyectoButton({
       const downloadUrl = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = downloadUrl;
-      a.download = `devforge-backend-${trabajoId}.zip`;
+      // FIX v1: usar el nombre REAL (Content-Disposition del backend) o el
+      // fallback por stack. Antes estaba hardcodeado
+      // `devforge-backend-<id>.zip` para AMBOS stacks: un frontend
+      // generado se descargaba con nombre de backend (CU24 pide
+      // devforge-frontend.zip).
+      a.download = nombre;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);

@@ -209,12 +209,16 @@ export function ImportModal({ open, onClose, diagramaId }: ImportModalProps) {
               >
                 <option value="XMI">XMI</option>
                 <option value="XML">XML</option>
+                <option value="EA">XMI 1.1 — Enterprise Architect</option>
               </select>
             </div>
 
             <p className="text-xs text-surface-500">
               El backend hace <strong>merge por nombre</strong>: las clases
               existentes no se sobreescriben, solo se agregan las nuevas.
+              Usá <strong>EA (XMI 1.1)</strong> para archivos exportados
+              desde Enterprise Architect — el conversor detecta clases de
+              asociación y tablas intermedias.
             </p>
           </>
         )}

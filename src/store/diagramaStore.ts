@@ -14,6 +14,13 @@
  * - Aplicar cambios REMOTOS que llegan por el WebSocket de colaboración
  *   (aplicar*Remota) SIN marcar cambios pendientes de guardar.
  *
+ * V1 UML 2.5.1 + colaboración completa: TODA mutación del diagrama EMITE
+ * su evento WebSocket (emisión centralizada en el store, después de
+ * confirmarse la REST). Así, clases, atributos, operaciones, relaciones
+ * e interfaces creadas desde cualquier componente (lienzo, paneles,
+ * carga por imagen) llegan en vivo a los demás colaboradores con la
+ * MISMA convención de payload.
+ *
  * El historial fino (undo/redo del editor) vive en
  * features/diagrama-editor/hooks/useDiagramHistory (F52); acá queda un
  * historial local simple por si el editor quiere integrarlo temprano.
@@ -22,7 +29,9 @@
 import { create } from 'zustand';
 
 import { ApiError, diagramasApi } from '@/api';
+import { useColaboracionStore } from '@/store/colaboracionStore';
 import type {
+  AtributoUML,
   AtributoUMLCreate,
   AtributoUMLUpdate,
   ClaseUML,
@@ -33,6 +42,7 @@ import type {
   InterfazUML,
   InterfazUMLCreate,
   InterfazUMLUpdate,
+  OperacionUML,
   OperacionUMLCreate,
   OperacionUMLUpdate,
   RelacionUML,
@@ -116,12 +126,23 @@ interface DiagramaState {
   crearInterfaz: (payload: InterfazUMLCreate) => Promise<InterfazUML>;
   actualizarInterfaz: (interfazId: Id, payload: InterfazUMLUpdate) => Promise<void>;
   eliminarInterfaz: (interfazId: Id) => Promise<void>;
+  /** Solo cambia la posición en local; el componente persiste al soltar. */
+  moverInterfaz: (interfazId: Id, pos_x: number, pos_y: number) => void;
 
   // Cambios remotos (WebSocket) — aceptan payloads PARCIALES (F58)
   aplicarClaseRemota: (clase: ClaseRemota) => void;
   aplicarClaseEliminada: (claseId: Id) => void;
   aplicarRelacionRemota: (relacion: RelacionRemota) => void;
   aplicarRelacionEliminada: (relacionId: Id) => void;
+  aplicarAtributoRemota: (claseId: Id | null, atributo: AtributoRemota) => void;
+  aplicarAtributoEliminada: (atributoId: Id) => void;
+  aplicarOperacionRemota: (
+    claseId: Id | null,
+    operacion: OperacionRemota
+  ) => void;
+  aplicarOperacionEliminada: (operacionId: Id) => void;
+  aplicarInterfazRemota: (interfaz: InterfazRemota) => void;
+  aplicarInterfazEliminada: (interfazId: Id) => void;
 
   // Utilidades
   getClase: (claseId: Id) => ClaseUML | undefined;
@@ -194,6 +215,16 @@ type ClaseRemota = Partial<ClaseUML> & Pick<ClaseUML, 'id' | 'nombre'>;
 type RelacionRemota = Partial<RelacionUML> &
   Pick<RelacionUML, 'id' | 'id_clase_origen' | 'id_clase_destino' | 'tipo_relacion'>;
 
+/** Interfaz PARCIAL por WS (v1 UML 2.5.1). */
+type InterfazRemota = Partial<InterfazUML> & Pick<InterfazUML, 'id' | 'nombre'>;
+
+/** Atributo PARCIAL por WS (evento attribute_* emitido por el store). */
+type AtributoRemota = Partial<AtributoUML> &
+  Pick<AtributoUML, 'id' | 'nombre' | 'tipo_dato'>;
+
+/** Operación PARCIAL por WS (evento operation_* emitido por el store). */
+type OperacionRemota = Partial<OperacionUML> & Pick<OperacionUML, 'id' | 'nombre'>;
+
 /**
  * FIX F58: completa una clase remota con los defaults de ClaseUML.
  * Insertar el payload crudo dejaba `atributos`/`operaciones` undefined y
@@ -225,7 +256,57 @@ function _normalizarRelacionRemota(bruta: RelacionRemota): RelacionUML {
     nombre_asociacion: bruta.nombre_asociacion ?? null,
     rol_origen: bruta.rol_origen ?? null,
     rol_destino: bruta.rol_destino ?? null,
+    // Tabla intermedia M:N (v2): el payload WS trae la relación completa
+    // ya mergeada desde diagramaStore.actualizarRelacion/crearRelacion.
+    clase_asociacion_id: bruta.clase_asociacion_id ?? null,
   };
+}
+
+/** Normaliza una interfaz remota (v1 UML 2.5.1). */
+function _normalizarInterfazRemota(bruta: InterfazRemota): InterfazUML {
+  return {
+    pos_x: 0,
+    pos_y: 0,
+    ...bruta,
+    operaciones: bruta.operaciones ?? [],
+  };
+}
+
+/** Normaliza un atributo remoto (defaults del backend). */
+function _normalizarAtributoRemota(bruta: AtributoRemota): AtributoUML {
+  return {
+    visibilidad: '-',
+    es_estatico: false,
+    valor_defecto: null,
+    orden: 0,
+    ...bruta,
+  };
+}
+
+/** Normaliza una operación remota (defaults del backend). */
+function _normalizarOperacionRemota(bruta: OperacionRemota): OperacionUML {
+  return {
+    tipo_retorno: 'void',
+    visibilidad: '+',
+    es_estatico: false,
+    orden: 0,
+    ...bruta,
+    parametros: bruta.parametros ?? [],
+  };
+}
+
+// ----------------------------------------------------------------------
+// Emisión WebSocket centralizada (v1 colaboración completa)
+// ----------------------------------------------------------------------
+/**
+ * Emite un evento de cambio del diagrama por el WS de colaboración. Se
+ * llama SIEMPRE después de que la REST confirmó el cambio (nunca antes),
+ * así el compañero recibe el mismo payload que ya persistió el backend.
+ * Si el socket no está conectado (offline / sin WS) es un no-op seguro.
+ */
+function _emitir(tipo: string, payload: Record<string, unknown>): void {
+  const { emisores } = useColaboracionStore.getState();
+  emisores.evento?.(tipo, payload);
 }
 
 /**
@@ -371,6 +452,8 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
       const clase = await diagramasApi.crearClase(diagrama.id, payload);
       _empujarHistorial(set, _snapshot(get()));
       set((s) => ({ clases: [...s.clases, clase], haycambiosSinGuardar: true }));
+      // Difusión a los demás colaboradores (clase COMPLETA, F58).
+      _emitir('class_created', { ...clase });
       return clase;
     } catch (err) {
       set({ error: _msg(err) });
@@ -394,6 +477,10 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
     try {
       await diagramasApi.actualizarClase(claseId, payload);
       _empujarHistorial(set, previo);
+      // Difusión con la clase ya MERGEADA (incluye pos_x/pos_y tras un
+      // drag y los cambios del payload) — el compañero hace upsert.
+      const actualizada = get().clases.find((c) => c.id === claseId);
+      if (actualizada) _emitir('class_updated', { ...actualizada });
     } catch (err) {
       set({ clases: previo.clases, error: _msg(err) });
       throw err;
@@ -422,6 +509,8 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
     try {
       await diagramasApi.eliminarClase(claseId);
       _empujarHistorial(set, previo);
+      // Difusión: el compañero borra la clase Y sus relaciones en cascada.
+      _emitir('class_deleted', { id_clase: claseId });
     } catch (err) {
       set({
         clases: previo.clases,
@@ -458,6 +547,7 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
         ),
         haycambiosSinGuardar: true,
       }));
+      _emitir('attribute_created', { id_clase: claseId, atributo });
     } catch (err) {
       set({ error: _msg(err) });
       throw err;
@@ -467,6 +557,12 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
   },
 
   actualizarAtributo: async (atributoId, payload) => {
+    // La clase dueña (para el payload del evento WS) se resuelve ANTES
+    // de la mutación: buscarla después costaría otro barrido.
+    const claseId =
+      get().clases.find((c) =>
+        c.atributos.some((a) => a.id === atributoId)
+      )?.id ?? null;
     set({ isSaving: true, error: null });
     try {
       const actualizado = await diagramasApi.actualizarAtributo(
@@ -482,6 +578,7 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
         })),
         haycambiosSinGuardar: true,
       }));
+      _emitir('attribute_updated', { id_clase: claseId, atributo: actualizado });
     } catch (err) {
       set({ error: _msg(err) });
       throw err;
@@ -491,6 +588,10 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
   },
 
   eliminarAtributo: async (atributoId) => {
+    const claseId =
+      get().clases.find((c) =>
+        c.atributos.some((a) => a.id === atributoId)
+      )?.id ?? null;
     set({ isSaving: true, error: null });
     try {
       await diagramasApi.eliminarAtributo(atributoId);
@@ -501,6 +602,7 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
         })),
         haycambiosSinGuardar: true,
       }));
+      _emitir('attribute_deleted', { id_clase: claseId, id_atributo: atributoId });
     } catch (err) {
       set({ error: _msg(err) });
       throw err;
@@ -526,6 +628,7 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
         ),
         haycambiosSinGuardar: true,
       }));
+      _emitir('operation_created', { id_clase: claseId, operacion });
     } catch (err) {
       set({ error: _msg(err) });
       throw err;
@@ -535,6 +638,10 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
   },
 
   actualizarOperacion: async (operacionId, payload) => {
+    const claseId =
+      get().clases.find((c) =>
+        c.operaciones.some((o) => o.id === operacionId)
+      )?.id ?? null;
     set({ isSaving: true, error: null });
     try {
       const actualizada = await diagramasApi.actualizarOperacion(
@@ -550,6 +657,7 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
         })),
         haycambiosSinGuardar: true,
       }));
+      _emitir('operation_updated', { id_clase: claseId, operacion: actualizada });
     } catch (err) {
       set({ error: _msg(err) });
       throw err;
@@ -559,6 +667,10 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
   },
 
   eliminarOperacion: async (operacionId) => {
+    const claseId =
+      get().clases.find((c) =>
+        c.operaciones.some((o) => o.id === operacionId)
+      )?.id ?? null;
     set({ isSaving: true, error: null });
     try {
       await diagramasApi.eliminarOperacion(operacionId);
@@ -569,6 +681,7 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
         })),
         haycambiosSinGuardar: true,
       }));
+      _emitir('operation_deleted', { id_clase: claseId, id_operacion: operacionId });
     } catch (err) {
       set({ error: _msg(err) });
       throw err;
@@ -592,6 +705,8 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
         relaciones: [...s.relaciones, relacion],
         haycambiosSinGuardar: true,
       }));
+      // Difusión con la relación COMPLETA (los campos nuleables incluidos).
+      _emitir('relation_created', { ...relacion });
       return relacion;
     } catch (err) {
       set({ error: _msg(err) });
@@ -613,6 +728,9 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
     try {
       await diagramasApi.actualizarRelacion(relacionId, payload);
       _empujarHistorial(set, previo);
+      // Difusión con la relación ya MERGEADA (tipo/multiplicidades/roles).
+      const actualizada = get().relaciones.find((r) => r.id === relacionId);
+      if (actualizada) _emitir('relation_updated', { ...actualizada });
     } catch (err) {
       set({ relaciones: previo.relaciones, error: _msg(err) });
       throw err;
@@ -633,6 +751,7 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
     try {
       await diagramasApi.eliminarRelacion(relacionId);
       _empujarHistorial(set, previo);
+      _emitir('relation_deleted', { id_relacion: relacionId });
     } catch (err) {
       set({ relaciones: previo.relaciones, error: _msg(err) });
       throw err;
@@ -656,6 +775,7 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
         interfaces: [...s.interfaces, interfaz],
         haycambiosSinGuardar: true,
       }));
+      _emitir('interface_created', { ...interfaz });
       return interfaz;
     } catch (err) {
       set({ error: _msg(err) });
@@ -677,6 +797,8 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
     try {
       await diagramasApi.actualizarInterfaz(interfazId, payload);
       _empujarHistorial(set, previo);
+      const actualizada = get().interfaces.find((i) => i.id === interfazId);
+      if (actualizada) _emitir('interface_updated', { ...actualizada });
     } catch (err) {
       set({ interfaces: previo.interfaces, error: _msg(err) });
       throw err;
@@ -696,6 +818,7 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
     try {
       await diagramasApi.eliminarInterfaz(interfazId);
       _empujarHistorial(set, previo);
+      _emitir('interface_deleted', { id_interfaz: interfazId });
     } catch (err) {
       set({ interfaces: previo.interfaces, error: _msg(err) });
       throw err;
@@ -703,6 +826,15 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
       set({ isSaving: false });
     }
   },
+
+  /** Solo local (drag en el lienzo); persiste el componente al soltar. */
+  moverInterfaz: (interfazId, pos_x, pos_y) =>
+    set((s) => ({
+      interfaces: s.interfaces.map((i) =>
+        i.id === interfazId ? { ...i, pos_x, pos_y } : i
+      ),
+      haycambiosSinGuardar: true,
+    })),
 
   // ------------------------------------------------------------------
   // Cambios remotos (WebSocket — NO marcan cambios pendientes)
@@ -733,6 +865,88 @@ export const useDiagramaStore = create<DiagramaState>()((set, get) => ({
     set((s) => ({
       relaciones: s.relaciones.filter((r) => r.id !== relacionId),
       seleccion: s.seleccion?.id === relacionId ? null : s.seleccion,
+    })),
+
+  // ------------------------------------------------------------------
+  // Cambios remotos de atributos/operaciones/interfaces (v1)
+  // ------------------------------------------------------------------
+  aplicarAtributoRemota: (claseId, atributo) =>
+    set((s) => {
+      const normalizado = _normalizarAtributoRemota(atributo);
+      // Clase indicada explícitamente en el evento (camino rápido).
+      if (claseId && s.clases.some((c) => c.id === claseId)) {
+        return {
+          clases: s.clases.map((c) => {
+            if (c.id !== claseId) return c;
+            const atributos = _upsert(c.atributos, normalizado);
+            return atributos === c.atributos
+              ? c
+              : { ...c, atributos };
+          }),
+        };
+      }
+      // Sin clase conocida: buscarla por el atributo (upsert en su dueña;
+      // si no existe, se ignora — no hay a quién colgarlo).
+      return {
+        clases: s.clases.map((c) => {
+          if (!c.atributos.some((a) => a.id === normalizado.id)) return c;
+          const atributos = _upsert(c.atributos, normalizado);
+          return atributos === c.atributos ? c : { ...c, atributos };
+        }),
+      };
+    }),
+
+  aplicarAtributoEliminada: (atributoId) =>
+    set((s) => ({
+      clases: s.clases.map((c) => ({
+        ...c,
+        atributos: c.atributos.filter((a) => a.id !== atributoId),
+      })),
+    })),
+
+  aplicarOperacionRemota: (claseId, operacion) =>
+    set((s) => {
+      const normalizada = _normalizarOperacionRemota(operacion);
+      if (claseId && s.clases.some((c) => c.id === claseId)) {
+        return {
+          clases: s.clases.map((c) => {
+            if (c.id !== claseId) return c;
+            const operaciones = _upsert(c.operaciones, normalizada);
+            return operaciones === c.operaciones
+              ? c
+              : { ...c, operaciones };
+          }),
+        };
+      }
+      return {
+        clases: s.clases.map((c) => {
+          if (!c.operaciones.some((o) => o.id === normalizada.id)) return c;
+          const operaciones = _upsert(c.operaciones, normalizada);
+          return operaciones === c.operaciones ? c : { ...c, operaciones };
+        }),
+      };
+    }),
+
+  aplicarOperacionEliminada: (operacionId) =>
+    set((s) => ({
+      clases: s.clases.map((c) => ({
+        ...c,
+        operaciones: c.operaciones.filter((o) => o.id !== operacionId),
+      })),
+    })),
+
+  aplicarInterfazRemota: (interfaz) =>
+    set((s) => ({
+      interfaces: _upsert(
+        s.interfaces,
+        _normalizarInterfazRemota(interfaz)
+      ),
+    })),
+
+  aplicarInterfazEliminada: (interfazId) =>
+    set((s) => ({
+      interfaces: s.interfaces.filter((i) => i.id !== interfazId),
+      seleccion: s.seleccion?.id === interfazId ? null : s.seleccion,
     })),
 
   // ------------------------------------------------------------------

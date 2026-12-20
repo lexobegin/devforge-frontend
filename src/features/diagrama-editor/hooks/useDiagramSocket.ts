@@ -19,8 +19,15 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 
-import { useAuthStore, useColaboracionStore, useDiagramaStore } from '@/store';
-import type { ClaseUML, Id, RelacionUML } from '@/types';
+import { useAuthStore, useCanalStore, useColaboracionStore, useDiagramaStore } from '@/store';
+import type {
+  AtributoUML,
+  ClaseUML,
+  Id,
+  InterfazUML,
+  OperacionUML,
+  RelacionUML,
+} from '@/types';
 import {
   createSocketClient,
   type SocketClient,
@@ -73,12 +80,33 @@ export function useDiagramSocket({
   const setMiUsuarioId = useColaboracionStore((s) => s.setMiUsuarioId);
   const setEmisores = useColaboracionStore((s) => s.setEmisores);
 
+  // Canal grupal (CU16, v2): mensajes en vivo del diagrama
+  const agregarMensajeCanal = useCanalStore((s) => s.agregarMensaje);
+
   // Acciones del diagramaStore para aplicar cambios remotos
   const aplicarClaseRemota = useDiagramaStore((s) => s.aplicarClaseRemota);
   const aplicarClaseEliminada = useDiagramaStore((s) => s.aplicarClaseEliminada);
   const aplicarRelacionRemota = useDiagramaStore((s) => s.aplicarRelacionRemota);
   const aplicarRelacionEliminada = useDiagramaStore(
     (s) => s.aplicarRelacionEliminada
+  );
+  const aplicarAtributoRemota = useDiagramaStore(
+    (s) => s.aplicarAtributoRemota
+  );
+  const aplicarAtributoEliminada = useDiagramaStore(
+    (s) => s.aplicarAtributoEliminada
+  );
+  const aplicarOperacionRemota = useDiagramaStore(
+    (s) => s.aplicarOperacionRemota
+  );
+  const aplicarOperacionEliminada = useDiagramaStore(
+    (s) => s.aplicarOperacionEliminada
+  );
+  const aplicarInterfazRemota = useDiagramaStore(
+    (s) => s.aplicarInterfazRemota
+  );
+  const aplicarInterfazEliminada = useDiagramaStore(
+    (s) => s.aplicarInterfazEliminada
   );
 
   // ------------------------------------------------------------------
@@ -173,16 +201,131 @@ export function useDiagramSocket({
           break;
         }
 
+        // ---------- Cambios en atributos (v1: incremental) ----------
+        // Payload emitido por diagramaStore: { id_clase, atributo }.
+        // Se acepta también el atributo a nivel superior por robustez.
+        case 'attribute_created':
+        case 'attribute_updated': {
+          const bruto = (payload.atributo ?? payload) as Partial<AtributoUML> &
+            Pick<AtributoUML, 'id' | 'nombre' | 'tipo_dato'>;
+          if (typeof bruto?.id === 'string' && typeof bruto.nombre === 'string') {
+            aplicarAtributoRemota(
+              (payload.id_clase as Id | undefined) ?? null,
+              bruto
+            );
+          }
+          break;
+        }
+
+        case 'attribute_deleted': {
+          const atributoId = (payload.id_atributo ??
+            payload.id) as Id | undefined;
+          if (typeof atributoId === 'string')
+            aplicarAtributoEliminada(atributoId);
+          break;
+        }
+
+        // ---------- Cambios en operaciones (v1: incremental) ----------
+        case 'operation_created':
+        case 'operation_updated': {
+          const bruto = (payload.operacion ?? payload) as Partial<OperacionUML> &
+            Pick<OperacionUML, 'id' | 'nombre'>;
+          if (typeof bruto?.id === 'string' && typeof bruto.nombre === 'string') {
+            aplicarOperacionRemota(
+              (payload.id_clase as Id | undefined) ?? null,
+              bruto
+            );
+          }
+          break;
+        }
+
+        case 'operation_deleted': {
+          const operacionId = (payload.id_operacion ??
+            payload.id) as Id | undefined;
+          if (typeof operacionId === 'string')
+            aplicarOperacionEliminada(operacionId);
+          break;
+        }
+
+        // ---------- Cambios en interfaces (v1 UML 2.5.1) ----------
+        case 'interface_created':
+        case 'interface_updated':
+          if (
+            typeof payload.id === 'string' &&
+            typeof payload.nombre === 'string'
+          ) {
+            aplicarInterfazRemota(payload as unknown as InterfazUML);
+          }
+          break;
+
+        case 'interface_deleted': {
+          const ifaceId = (payload.id_interfaz ??
+            payload.id) as Id | undefined;
+          if (typeof ifaceId === 'string') aplicarInterfazEliminada(ifaceId);
+          break;
+        }
+
+        // ---------- Canal grupal (CU16, v2) ----------
+        // Payload del backend:
+        //  - Pregunta de otro desarrollador (retransmitida con sender):
+        //    { rol: 'USUARIO', contenido, origen } + sender{id,nombre}
+        //  - Respuesta del Agente Dev (difundida SIN sender):
+        //    { id, rol: 'ASISTENTE', contenido, modelo, autor, ... }
+        // El mensaje del PROPIO autor no llega por acá (el backend lo
+        // excluye / el gate de arriba lo filtra): su burbuja es local.
+        case 'chat_message_created': {
+          const contenido = String(payload.contenido ?? '').trim();
+          if (!contenido) break;
+          const rol = payload.rol === 'ASISTENTE' ? 'ASISTENTE' : 'USUARIO';
+          agregarMensajeCanal({
+            id:
+              typeof payload.id === 'string' && payload.id
+                ? payload.id
+                : `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            rol,
+            contenido,
+            autor:
+              rol === 'ASISTENTE'
+                ? (String(payload.autor ?? 'Agente Dev'))
+                : (sender?.nombre ?? 'Desarrollador'),
+            modelo:
+              typeof payload.modelo === 'string' ? payload.modelo : null,
+            created_at:
+              typeof payload.created_at === 'string'
+                ? payload.created_at
+                : null,
+            idMensaje:
+              rol === 'ASISTENTE' && typeof payload.id === 'string'
+                ? payload.id
+                : null,
+          });
+          break;
+        }
+
+        // ---------- Notificaciones del Agente Dev ----------
+        case 'ai_action_applied': {
+          // El Agente Dev aplicó acciones sobre el diagrama (backend
+          // ejecutor). El estado del lienzo cambia en el servidor, así
+          // que la única sincronización segura es recargar el diagrama
+          // completo. El propio ejecutor del turno ya la hizo: los demás
+          // participantes llegan acá. Se ignora si no hay diagrama
+          // cargado o si la recarga previa sigue en vuelo.
+          if (!diagramaId) break;
+          const store = useDiagramaStore.getState();
+          if (store.isLoading) break;
+          void store.cargarDiagrama(diagramaId);
+          break;
+        }
+
         // ---------- Eventos no manejados ----------
         default:
-          // Los cambios de atributos/operaciones se reflejan recargando
-          // la clase completa desde el backend (para simplificar).
-          // En iteraciones futuras se pueden aplicar incrementalmente.
+          // sync/ping/pong/error se manejan en el client y en presencia.
           break;
       }
     },
     [
       usuario,
+      diagramaId,
       agregarColaborador,
       quitarColaborador,
       actualizarCursorRemoto,
@@ -192,6 +335,13 @@ export function useDiagramSocket({
       aplicarClaseEliminada,
       aplicarRelacionRemota,
       aplicarRelacionEliminada,
+      aplicarAtributoRemota,
+      aplicarAtributoEliminada,
+      aplicarOperacionRemota,
+      aplicarOperacionEliminada,
+      aplicarInterfazRemota,
+      aplicarInterfazEliminada,
+      agregarMensajeCanal,
     ]
   );
 
