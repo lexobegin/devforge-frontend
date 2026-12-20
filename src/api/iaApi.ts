@@ -106,6 +106,24 @@ export interface AccionIA {
   aplicada_at: ISODateString | null;
 }
 
+/**
+ * Mensaje de la conversación (MensajeChatResponse del backend).
+ * Es la fila del CANAL GRUPAL (CU16): rol USUARIO = pregunta de un
+ * desarrollador; rol ASISTENTE = respuesta del Agente Dev (o de la
+ * guía). El id_usuario de los ASISTENTE es el del turno que preguntó.
+ */
+export interface MensajeChatCanal {
+  id: Id;
+  id_usuario: Id;
+  id_proyecto: Id | null;
+  id_diagrama: Id | null;
+  rol: 'USUARIO' | 'ASISTENTE' | 'SISTEMA';
+  contenido: string;
+  origen: OrigenMensaje;
+  modelo: string | null;
+  created_at: ISODateString;
+}
+
 // ======================================================================
 // API
 // ======================================================================
@@ -175,6 +193,22 @@ export const iaApi = {
   ): Promise<AccionIA[]> {
     return http.get<AccionIA[]>(
       `/ia/proyectos/${proyectoId}/acciones`,
+      { params }
+    );
+  },
+
+  /**
+   * Historial del CANAL GRUPAL del diagrama (CU16, v2): preguntas de
+   * los desarrolladores y respuestas del Agente Dev, el más nuevo
+   * primero (el hook lo reordena cronológicamente). Miembros del
+   * proyecto.
+   */
+  listarMensajesDiagrama(
+    diagramaId: Id,
+    params: { skip?: number; limit?: number } = {}
+  ): Promise<MensajeChatCanal[]> {
+    return http.get<MensajeChatCanal[]>(
+      `/ia/diagramas/${diagramaId}/mensajes`,
       { params }
     );
   },

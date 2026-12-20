@@ -36,12 +36,17 @@
  * asistente, con sus acciones confirmables (mismo flujo).
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { iaApi } from '@/api';
 import { useAIOffline } from '@/hooks/useAIOffline';
 import { EVENTO_IA_REENVIADA } from '@/offline/iaOfflineQueue';
-import { useDiagramaStore, toast } from '@/store';
+import {
+  useCanalStore,
+  useColaboracionStore,
+  useDiagramaStore,
+  toast,
+} from '@/store';
 import type { Id } from '@/types';
 import type {
   AccionIAPropuesta,
@@ -57,6 +62,9 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   texto: string;
+  /** Nombre visible del autor (canal grupal CU16): otro desarrollador
+   *  o "Agente Dev". En las burbujas propias queda undefined. */
+  autor?: string;
   acciones?: AccionIAPropuesta[];
   /** Mensaje ASISTENTE creado en el backend (RespuestaIA.id_mensaje):
    *  es la llave para listar y confirmar las acciones del turno. */
@@ -86,6 +94,82 @@ export function useAIPrompt(
   const [mensajes, setMensajes] = useState<ChatMessage[]>([]);
   const [enviando, setEnviando] = useState(false);
 
+  // ------------------------------------------------------------------
+  // CANAL GRUPAL (CU16, v2): historial + mensajes en vivo
+  // ------------------------------------------------------------------
+  // `procesados` guarda los ids de MensajeChat ya renderizados (historial
+  // o WS) para no duplicar burbujas cuando la respuesta llega por REST y
+  // por WS a la vez.
+  const procesados = useRef<Set<string>>(new Set());
+  const historialCargadoDe = useRef<Id | null>(null);
+  const canalMensajes = useCanalStore((s) => s.mensajes);
+
+  // (1) Historial del diagrama: la conversación NO se pierde al cerrar
+  // el panel ni al recargar (F5). Las respuestas del Agente quedan
+  // confirmables (idMensaje) incluso después de recargar.
+  useEffect(() => {
+    if (!diagramaId || historialCargadoDe.current === diagramaId) return;
+    historialCargadoDe.current = diagramaId;
+    useCanalStore.getState().limpiar();
+    procesados.current = new Set();
+    let cancelado = false;
+    void (async () => {
+      try {
+        // El backend devuelve el más nuevo primero: se reordena.
+        const filas = await iaApi.listarMensajesDiagrama(diagramaId, {
+          limit: 100,
+        });
+        if (cancelado) return;
+        const historicos: ChatMessage[] = [...filas]
+          .reverse()
+          .map((m) => ({
+            id: `h-${m.id}`,
+            role: m.rol === 'ASISTENTE' ? 'assistant' : 'user',
+            texto: m.contenido,
+            autor: m.rol === 'ASISTENTE' ? 'Agente Dev' : undefined,
+            idMensaje: m.rol === 'ASISTENTE' ? m.id : undefined,
+            requiereConfirmacion: m.rol === 'ASISTENTE',
+          }));
+        historicos.forEach((h) => {
+          if (h.idMensaje) procesados.current.add(h.idMensaje);
+        });
+        setMensajes((prev) => [...historicos, ...prev]);
+      } catch {
+        // Sin historial disponible (404/red): el chat sigue usable.
+      }
+    })();
+    return () => {
+      cancelado = true;
+    };
+  }, [diagramaId]);
+
+  // (2) Mensajes EN VIVO que llegan por el WS (chat_message_created):
+  // preguntas de los demás desarrolladores y respuestas del Agente Dev.
+  useEffect(() => {
+    if (canalMensajes.length === 0) return;
+    setMensajes((prev) => {
+      const nuevos: ChatMessage[] = [];
+      for (const m of canalMensajes) {
+        if (procesados.current.has(m.id)) continue;
+        procesados.current.add(m.id);
+        // Doble entrada de la MISMA respuesta (REST + WS): se queda la
+        // primera (las acciones se confirman por idMensaje igual).
+        if (m.idMensaje && prev.some((x) => x.idMensaje === m.idMensaje)) {
+          continue;
+        }
+        nuevos.push({
+          id: `c-${m.id}`,
+          role: m.rol === 'ASISTENTE' ? 'assistant' : 'user',
+          texto: m.contenido,
+          autor: m.autor,
+          idMensaje: m.idMensaje ?? undefined,
+          requiereConfirmacion: m.rol === 'ASISTENTE',
+        });
+      }
+      return nuevos.length > 0 ? [...prev, ...nuevos] : prev;
+    });
+  }, [canalMensajes]);
+
   // Cola offline del Agente Dev (F26): online → POST normal; offline →
   // encola en IndexedDB y devuelve null (los toasts los pone el hook).
   const {
@@ -104,17 +188,28 @@ export function useAIPrompt(
         respuesta?: RespuestaIA;
       };
       if (!respuesta) return;
-      setMensajes((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          texto: respuesta.texto_respuesta,
-          acciones: respuesta.acciones_propuestas,
-          idMensaje: respuesta.id_mensaje,
-          requiereConfirmacion: respuesta.requiere_confirmacion,
-        },
-      ]);
+      setMensajes((prev) => {
+        // La respuesta reenviada también la difunde el backend por el
+        // canal grupal: no repetir la burbuja.
+        if (
+          respuesta.id_mensaje &&
+          prev.some((m) => m.idMensaje === respuesta.id_mensaje)
+        ) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant' as const,
+            texto: respuesta.texto_respuesta,
+            autor: 'Agente Dev',
+            acciones: respuesta.acciones_propuestas,
+            idMensaje: respuesta.id_mensaje,
+            requiereConfirmacion: respuesta.requiere_confirmacion,
+          },
+        ];
+      });
     };
     window.addEventListener(EVENTO_IA_REENVIADA, handler);
     return () => window.removeEventListener(EVENTO_IA_REENVIADA, handler);
@@ -132,6 +227,16 @@ export function useAIPrompt(
         ...prev,
         { id: `u-${Date.now()}`, role: 'user', texto: t },
       ]);
+
+      // CANAL GRUPAL (CU16, v2): difundir la pregunta a los demás
+      // participantes del diagrama por WS (la respuesta del Agente la
+      // difunde el backend para todos; mi burbuja ya está en local).
+      if (diagramaId) {
+        useColaboracionStore
+          .getState()
+          .emisores.evento?.('chat_message', { contenido: t, origen });
+      }
+
       setEnviando(true);
 
       try {
@@ -158,17 +263,28 @@ export function useAIPrompt(
           return;
         }
 
-        setMensajes((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            texto: respuesta.texto_respuesta,
-            acciones: respuesta.acciones_propuestas,
-            idMensaje: respuesta.id_mensaje,
-            requiereConfirmacion: respuesta.requiere_confirmacion,
-          },
-        ]);
+        setMensajes((prev) => {
+          // Doble entrada: si la respuesta ya llegó por el WS del canal
+          // grupal (chat_message_created), no repetir la burbuja.
+          if (
+            respuesta.id_mensaje &&
+            prev.some((m) => m.idMensaje === respuesta.id_mensaje)
+          ) {
+            return prev;
+          }
+          return [
+            ...prev,
+            {
+              id: `a-${Date.now()}`,
+              role: 'assistant' as const,
+              texto: respuesta.texto_respuesta,
+              autor: 'Agente Dev',
+              acciones: respuesta.acciones_propuestas,
+              idMensaje: respuesta.id_mensaje,
+              requiereConfirmacion: respuesta.requiere_confirmacion,
+            },
+          ];
+        });
 
         // Si la respuesta no propone acciones, no hay nada que confirmar
         if (respuesta.acciones_propuestas.length === 0) {

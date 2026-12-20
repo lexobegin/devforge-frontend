@@ -40,6 +40,15 @@ interface ResultadoVision {
   confianza: number | null;
 }
 
+/** Relación del payload de visión: puede traer la clase de asociación
+ *  (tabla intermedia M:N) por NOMBRE — aquí se resuelve a id. */
+type RelacionVision = Partial<RelacionUML> & {
+  id_clase_origen: Id;
+  id_clase_destino: Id;
+  tipo_relacion: TipoRelacion;
+  clase_asociacion?: string | null;
+};
+
 interface AIImageUploadProps {
   diagramaId: Id | null;
   disabled?: boolean;
@@ -177,8 +186,10 @@ export function AIImageUpload({
     if (!resultado) return;
 
     // Mapa id reconstruido → id REAL (las relaciones del payload
-    // referencian los ids reconstruidos, no los nuevos).
+    // referencian los ids reconstruidos, no los nuevos) + mapa
+    // NOMBRE → id real (para resolver la clase de asociación M:N).
     const mapaIds = new Map<Id, Id>();
+    const mapaNombre = new Map<string, Id>();
     let clasesInsertadas = 0;
     for (const c of resultado.clases) {
       const nombre = c.nombre?.trim();
@@ -189,6 +200,7 @@ export function AIImageUpload({
           ...posAleatoria(200, 150),
         });
         mapaIds.set(c.id, creada.id);
+        mapaNombre.set(nombre.toLowerCase(), creada.id);
         clasesInsertadas++;
       } catch {
         // Ignorar duplicados o errores puntuales
@@ -196,11 +208,20 @@ export function AIImageUpload({
     }
 
     let relacionesInsertadas = 0;
-    for (const r of resultado.relaciones) {
+    for (const r of resultado.relaciones as RelacionVision[]) {
       const origenId = mapaIds.get(r.id_clase_origen);
       const destinoId = mapaIds.get(r.id_clase_destino);
       if (!origenId || !destinoId || origenId === destinoId) continue;
       if (!esTipoRelacion(r.tipo_relacion)) continue;
+
+      // Clase de asociación (tabla intermedia): llega por NOMBRE y se
+      // resuelve contra las clases recién creadas (v2 Ciclo 2).
+      let claseAsocId: Id | null = null;
+      const nombreAsoc = r.clase_asociacion?.trim().toLowerCase();
+      if (nombreAsoc) {
+        claseAsocId = mapaNombre.get(nombreAsoc) ?? null;
+      }
+
       try {
         await crearRelacion({
           id_clase_origen: origenId,
@@ -209,6 +230,7 @@ export function AIImageUpload({
           multiplicidad_origen: r.multiplicidad_origen ?? null,
           multiplicidad_destino: r.multiplicidad_destino ?? null,
           nombre_asociacion: r.nombre_asociacion ?? null,
+          clase_asociacion_id: claseAsocId,
         });
         relacionesInsertadas++;
       } catch {

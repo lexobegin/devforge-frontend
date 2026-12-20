@@ -77,7 +77,7 @@ export function AIPanel({
             </svg>
           </div>
           <span className="text-sm font-semibold text-surface-100">
-            Asistente IA
+            Canal IA · grupal
           </span>
         </div>
 

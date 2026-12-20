@@ -30,8 +30,9 @@ export function DiagramSidebar() {
   const relaciones = useDiagramaStore((s) => s.relaciones);
 
   // Resolver la entidad seleccionada (ElementoSeleccionado del store).
-  // Nota: 'interfaz' no tiene panel dedicado todavía (no hay
-  // InterfaceNode en el lienzo, F45) → cae al panel vacío.
+  // Nota: 'interfaz' ahora SÍ se dibuja en el lienzo (InterfaceNode, v1
+  // UML 2.5.1); el panel de propiedades dedicado sigue pendiente (F45)
+  // → cae al panel vacío mientras tanto.
   const claseSeleccionada =
     seleccion?.tipo === 'clase'
       ? clases.find((c) => c.id === seleccion.id)

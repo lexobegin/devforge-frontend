@@ -195,6 +195,45 @@ export function RelationshipPanel({ relacion }: RelationshipPanelProps) {
             className="input-base text-sm"
           />
         </div>
+
+        {/* Clase de asociación (tabla intermedia M:N) — v2 Ciclo 2,
+            misma función que el Ciclo 1: une la clase intermedia a la
+            asociación con línea discontinua (UML 2.5.1 §11.5, notación
+            de Association Class como en Enterprise Architect). */}
+        {relacion.tipo_relacion === 'ASOCIACION' && (
+          <div className="mt-2">
+            <label className="label-base text-xs">
+              Clase de asociación (tabla intermedia)
+            </label>
+            <select
+              value={relacion.clase_asociacion_id ?? ''}
+              onChange={(e) =>
+                void guardar({
+                  clase_asociacion_id: e.target.value || null,
+                })
+              }
+              disabled={soloLectura}
+              className="input-base text-sm"
+            >
+              <option value="">— Ninguna —</option>
+              {clases
+                .filter(
+                  (c) =>
+                    c.id !== relacion.id_clase_origen &&
+                    c.id !== relacion.id_clase_destino
+                )
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre}
+                  </option>
+                ))}
+            </select>
+            <p className="mt-1 text-[10px] text-surface-500">
+              Une la clase a esta asociación con una línea discontinua (ej.
+              Alumno — Curso con Inscripcion M:N).
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Cuerpo */}

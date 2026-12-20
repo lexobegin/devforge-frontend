@@ -44,6 +44,11 @@ export type WSEventType =
   | 'interface_created'
   | 'interface_updated'
   | 'interface_deleted'
+  // Canal grupal del Agente Dev (CU16, v2): chat_message ENTRA del
+  // cliente y el backend lo retransmite como chat_message_created
+  // (también difunde las respuestas del Agente con este evento).
+  | 'chat_message'
+  | 'chat_message_created'
   // Sincronía
   | 'diagram_updated'
   | 'request_sync'
