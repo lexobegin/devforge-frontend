@@ -27,7 +27,7 @@ export type {
 } from './colaboracionStore';
 
 export type {
-  MensajeCanal,
+  BurbujaChat,
 } from './canalStore';
 
 export type {
