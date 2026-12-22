@@ -53,7 +53,6 @@ export function AIPanel({
     enviarPrompt,
     aplicarAcciones,
     procesarPendientes,
-    limpiarChat,
   } = useAIPrompt(proyectoId, diagramaId);
 
   return (
@@ -157,7 +156,6 @@ export function AIPanel({
                 enviando={enviando}
                 onEnviar={(t) => enviarPrompt(t, 'TEXTO')}
                 onAplicar={aplicarAcciones}
-                onLimpiar={limpiarChat}
                 disabled={disabled}
                 pendientes={pendientes}
                 procesandoPendientes={procesando}

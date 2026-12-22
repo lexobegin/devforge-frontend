@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 
 import { useAuthStore, useCanalStore, useColaboracionStore, useDiagramaStore } from '@/store';
+import type { AccionIAPropuesta } from '@/api/iaApi';
 import type {
   AtributoUML,
   ClaseUML,
@@ -56,6 +57,14 @@ interface UseDiagramSocketReturn {
 /** Intervalo mínimo entre emisiones de cursor (50 ms = máx 20/s). */
 const CURSOR_THROTTLE_MS = 50;
 
+/**
+ * v4: evento de ventana que se dispara CADA VEZ que el socket del diagrama
+ * queda conectado (conexión inicial o reconexión). El canal grupal del
+ * chat lo escucha para re-sincronizar el historial (no perder mensajes
+ * difundidos mientras el socket estuvo caído).
+ */
+export const EVENTO_WS_RECONECTADO = 'devforge:ws-reconectado';
+
 // ======================================================================
 // Hook
 // ======================================================================
@@ -80,8 +89,10 @@ export function useDiagramSocket({
   const setMiUsuarioId = useColaboracionStore((s) => s.setMiUsuarioId);
   const setEmisores = useColaboracionStore((s) => s.setEmisores);
 
-  // Canal grupal (CU16, v2): mensajes en vivo del diagrama
-  const agregarMensajeCanal = useCanalStore((s) => s.agregarMensaje);
+  // Canal grupal (CU16, v4.3): burbujas EN VIVO del diagrama — llegan
+  // del backend ya persistidas y difundidas a TODOS los conectados.
+  const agregarBurbujaCanal = useCanalStore((s) => s.agregarBurbuja);
+  const setMiUsuarioIdCanal = useCanalStore((s) => s.setMiUsuarioId);
 
   // Acciones del diagramaStore para aplicar cambios remotos
   const aplicarClaseRemota = useDiagramaStore((s) => s.aplicarClaseRemota);
@@ -265,39 +276,75 @@ export function useDiagramSocket({
           break;
         }
 
-        // ---------- Canal grupal (CU16, v2) ----------
-        // Payload del backend:
-        //  - Pregunta de otro desarrollador (retransmitida con sender):
-        //    { rol: 'USUARIO', contenido, origen } + sender{id,nombre}
-        //  - Respuesta del Agente Dev (difundida SIN sender):
-        //    { id, rol: 'ASISTENTE', contenido, modelo, autor, ... }
-        // El mensaje del PROPIO autor no llega por acá (el backend lo
-        // excluye / el gate de arriba lo filtra): su burbuja es local.
+        // ---------- Canal grupal (CU16, v4.3) ----------
+        // El BACKEND es la única fuente del canal: canal_service persiste
+        // la pregunta y la respuesta del Agente Dev en mensajes_chat y
+        // difunde AMBAS a toda la sala (evento chat_message_created, SIN
+        // sender, para que el autor también la reciba y reemplace su
+        // burbuja temporal por la definitiva con id real).
+        // Payload:
+        //   { id, rol: 'USUARIO'|'ASISTENTE', contenido, origen,
+        //     modelo, autor, id_usuario, created_at }
+        // - Pregunta de un desarrollador: rol USUARIO + autor = su nombre.
+        // - Respuesta del Agente Dev (o de la guía): rol ASISTENTE +
+        //   autor 'Agente Dev'/'Asistente Guía'; su `id` es el idMensaje
+        //   con el que se confirman las acciones propuestas.
         case 'chat_message_created': {
           const contenido = String(payload.contenido ?? '').trim();
           if (!contenido) break;
           const rol = payload.rol === 'ASISTENTE' ? 'ASISTENTE' : 'USUARIO';
-          agregarMensajeCanal({
-            id:
-              typeof payload.id === 'string' && payload.id
-                ? payload.id
-                : `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          const idReal =
+            typeof payload.id === 'string' && payload.id
+              ? payload.id
+              : null;
+          const idAutor =
+            typeof payload.id_usuario === 'string' && payload.id_usuario
+              ? payload.id_usuario
+              : (sender?.id ?? null);
+          // v4.4 — el payload de la respuesta del Agente Dev TRAE las
+          // acciones propuestas (con el id de AccionIA): TODOS los
+          // miembros ven la tarjeta "Acciones propuestas" con su botón
+          // "Aplicar al diagrama", no solo el autor del turno.
+          const accionesWs = Array.isArray(payload.acciones)
+            ? (payload.acciones as AccionIAPropuesta[]).filter(
+                (a) =>
+                  a &&
+                  typeof a === 'object' &&
+                  typeof a.tipo_accion === 'string'
+              )
+            : [];
+          // v4.4 — turno YA aplicado por el canal (confirmación por
+          // texto): la burbuja nace resuelta, sin botón.
+          const aplicadaPorCanal = payload.acciones_aplicadas === true;
+          agregarBurbujaCanal({
+            idUI: idReal ? `c-${idReal}` : `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             rol,
             contenido,
             autor:
               rol === 'ASISTENTE'
-                ? (String(payload.autor ?? 'Agente Dev'))
-                : (sender?.nombre ?? 'Desarrollador'),
+                ? String(payload.autor ?? 'Agente Dev')
+                : String(payload.autor ?? sender?.nombre ?? 'Desarrollador'),
+            idUsuario: idAutor,
+            idReal,
+            idMensaje: rol === 'ASISTENTE' ? idReal : null,
+            acciones: accionesWs.length ? accionesWs : undefined,
+            requiereConfirmacion:
+              rol === 'ASISTENTE'
+                ? accionesWs.length > 0 || payload.tiene_acciones === true
+                : undefined,
+            tieneAccionesPendientes:
+              rol === 'ASISTENTE'
+                ? payload.tiene_acciones === true || accionesWs.length > 0
+                : undefined,
             modelo:
               typeof payload.modelo === 'string' ? payload.modelo : null,
             created_at:
               typeof payload.created_at === 'string'
                 ? payload.created_at
                 : null,
-            idMensaje:
-              rol === 'ASISTENTE' && typeof payload.id === 'string'
-                ? payload.id
-                : null,
+            ...(aplicadaPorCanal
+              ? { aplicada: true, resultadoAplicacion: 'ok' as const }
+              : {}),
           });
           break;
         }
@@ -341,7 +388,7 @@ export function useDiagramSocket({
       aplicarOperacionEliminada,
       aplicarInterfazRemota,
       aplicarInterfazEliminada,
-      agregarMensajeCanal,
+      agregarBurbujaCanal,
     ]
   );
 
@@ -352,10 +399,19 @@ export function useDiagramSocket({
     if (!diagramaId || !enabled || !usuario) return;
 
     setMiUsuarioId(usuario.id);
+    // Canal grupal (v4.3): el store del canal también necesita saber QUIÉN
+    // soy para reemplazar mi burbuja temporal cuando el backend difunda
+    // mi mensaje ya persistido (y para no pintarme a mí como "otro").
+    setMiUsuarioIdCanal(usuario.id);
 
     const client = createSocketClient(diagramaId, {
       onOpen: () => {
         setConnected(true);
+        // v4: avisa al canal grupal para re-sincronizar el historial
+        // (mensajes que se difundieron mientras el socket estaba caído).
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(EVENTO_WS_RECONECTADO));
+        }
       },
       onClose: () => {
         setConnected(false);
@@ -386,6 +442,10 @@ export function useDiagramSocket({
       setEmisores({ cursor: null, seleccion: null, evento: null });
       limpiarColaboracion();
       setMiUsuarioId(null);
+      setMiUsuarioIdCanal(null);
+      // NOTA (v4.3): el canalStore NO se limpia acá — la conversación es
+      // histórica y debe sobrevivir a recargas/desmontajes del panel. La
+      // limpia useAIPrompt SOLO al cambiar de diagrama.
     };
     // handleMessage cambia con la identidad del usuario; el efecto
     // depende de usuario?.id. El client no debe recrearse por cada

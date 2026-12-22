@@ -1,28 +1,35 @@
 // src/features/diagrama-editor/ai-assistant/AIChatPanel.tsx
 /**
- * Panel de chat con la IA (prompts por texto).
+ * Panel de chat del CANAL GRUPAL del diagrama (CU16, v4.3).
  *
- * - Lista de mensajes (usuario + asistente).
+ * - Lista de burbujas: preguntas de TODOS los desarrolladores + respuestas
+ *   del Agente Dev (histórico del backend + en vivo por WS).
  * - Input de texto al pie (Enter envía, Shift+Enter salto de línea).
- * - Si el asistente propone acciones, botón "Aplicar al diagrama"
- *   (la confirmación por ids la resuelve useAIPrompt → POST
+ * - Si el Agente propone acciones, botón "Aplicar al diagrama" (la
+ *   confirmación por ids la resuelve useAIPrompt → POST
  *   /ia/acciones/confirmar; NADA se aplica sin confirmación explícita).
  *
- * El tipo ChatMessage vive en useAIPrompt (única fuente de verdad): el
- * paste duplicaba la interfaz acá y podía desincronizarse.
+ * v4.3: SIN botón "Limpiar chat" — el canal es GRUPAL e HISTÓRICO: la
+ * conversación queda para los miembros (se limpia solo al cambiar de
+ * diagrama, decisión de useAIPrompt). El estado vive en el canalStore,
+ * así que recargar el diagrama tras "Aplicar" ya no borra el chat ni el
+ * "✓ Aplicado".
+ *
+ * El tipo BurbujaChat vive en store/canalStore (única fuente de verdad):
+ * el paste duplicaba la interfaz acá y podía desincronizarse.
  */
 
 import { FormEvent, useEffect, useRef, useState } from 'react';
 
 import Button from '@/components/Button';
-import type { ChatMessage } from './useAIPrompt';
+import type { BurbujaChat } from '@/store/canalStore';
 
 interface AIChatPanelProps {
-  mensajes: ChatMessage[];
+  mensajes: BurbujaChat[];
   enviando: boolean;
   onEnviar: (texto: string) => Promise<void>;
-  onAplicar: (mensajeId: string) => Promise<void>;
-  onLimpiar: () => void;
+  /** idUI de la burbuja ASISTENTE cuyas acciones se confirman. */
+  onAplicar: (idBurbuja: string) => Promise<void>;
   disabled?: boolean;
   /** Prompts encolados sin conexión (cola IA del F26). */
   pendientes?: number;
@@ -37,7 +44,6 @@ export function AIChatPanel({
   enviando,
   onEnviar,
   onAplicar,
-  onLimpiar,
   disabled = false,
   pendientes = 0,
   procesandoPendientes = false,
@@ -88,20 +94,8 @@ export function AIChatPanel({
         </div>
       )}
 
-      {/* Header con botón limpiar */}
-      {mensajes.length > 0 && (
-        <div className="flex items-center justify-end border-b border-surface-800 px-3 py-1.5">
-          <button
-            type="button"
-            onClick={onLimpiar}
-            className="text-xs text-surface-500 hover:text-surface-300"
-          >
-            Limpiar chat
-          </button>
-        </div>
-      )}
-
-      {/* Mensajes */}
+      {/* Mensajes — v4.3: SIN botón "Limpiar chat": el canal grupal es el
+          histórico compartido del diagrama y no se borra a mano. */}
       <div
         ref={scrollRef}
         className="flex-1 space-y-3 overflow-y-auto p-3"
@@ -111,7 +105,7 @@ export function AIChatPanel({
         ) : (
           mensajes.map((m) => (
             <MessageBubble
-              key={m.id}
+              key={m.idUI}
               mensaje={m}
               onAplicar={onAplicar}
               disabled={disabled}
@@ -142,7 +136,7 @@ export function AIChatPanel({
                 void enviar();
               }
             }}
-            placeholder="Escribí un prompt… (ej: crea la clase Paciente)"
+            placeholder="Escribí al canal grupal… (ej: crea la clase Paciente)"
             rows={2}
             disabled={disabled || enviando}
             className="input-base resize-none text-sm"
@@ -183,16 +177,16 @@ function MessageBubble({
   onAplicar,
   disabled,
 }: {
-  mensaje: ChatMessage;
-  onAplicar: (id: string) => Promise<void>;
+  mensaje: BurbujaChat;
+  onAplicar: (idBurbuja: string) => Promise<void>;
   disabled: boolean;
 }) {
-  const esUsuario = mensaje.role === 'user';
-  // Canal grupal (CU16, v2): las burbujas de OTROS desarrolladores y las
-  // del Agente Dev muestran el autor; las propias no (ya están alineadas
-  // a la derecha con el color de "yo").
+  const esUsuario = mensaje.rol === 'USUARIO';
+  // Canal grupal (CU16): las burbujas muestran su AUTOR cuando se conoce
+  // (otro desarrollador, "Agente Dev" o "Asistente Guía"). Las propias
+  // sin autor quedan alineadas a la derecha con el color de "yo".
   const mostrarAutor =
-    !esUsuario || (mensaje.autor !== undefined && mensaje.autor !== '');
+    !esUsuario || (mensaje.autor !== null && mensaje.autor !== undefined);
 
   return (
     <div className={`flex ${esUsuario ? 'justify-end' : 'justify-start'}`}>
@@ -214,36 +208,88 @@ function MessageBubble({
             {esUsuario ? mensaje.autor : (mensaje.autor ?? 'Agente Dev')}
           </p>
         )}
-        <p className="whitespace-pre-wrap break-words">{mensaje.texto}</p>
+        <p className="whitespace-pre-wrap break-words">{mensaje.contenido}</p>
 
-        {/* Acciones propuestas */}
-        {mensaje.acciones && mensaje.acciones.length > 0 && (
+        {/* Acciones propuestas (turnos del Agente Dev).
+            v4.4: también se muestra la tarjeta cuando la burbuja NO trae
+            acciones embebidas pero el backend indica que el turno tiene
+            AccionIA PROPUESTA sin resolver (burbujas del WS o del
+            historial): al pulsar "Aplicar" el cliente lista las acciones
+            por idMensaje. Sin esto, la propuesta del canal grupal quedaba
+            inalcanzable y "confirmado" por texto parecía no hacer nada. */}
+        {mensaje.rol === 'ASISTENTE' &&
+          ((mensaje.acciones && mensaje.acciones.length > 0) ||
+            mensaje.tieneAccionesPendientes) && (
           <div className="mt-2 space-y-1.5 border-t border-surface-700/50 pt-2">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-surface-400">
-              Acciones propuestas ({mensaje.acciones.length})
+              Acciones propuestas
             </p>
-            <ul className="space-y-1">
-              {mensaje.acciones.map((a, i) => (
-                <li key={i} className="text-xs text-surface-300">
-                  • {a.descripcion ?? a.tipo_accion}
-                </li>
-              ))}
-            </ul>
+            {mensaje.acciones && mensaje.acciones.length > 0 ? (
+              <>
+                <p className="text-[10px] text-surface-500">
+                  ({mensaje.acciones.length})
+                </p>
+                <ul className="space-y-1">
+                  {mensaje.acciones.map((a, i) => (
+                    <li key={i} className="text-xs text-surface-300">
+                      • {a.descripcion ?? a.tipo_accion}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="text-xs text-surface-300">
+                {mensaje.aplicada || mensaje.resultadoAplicacion
+                  ? '• Las acciones de este turno ya fueron procesadas.'
+                  : '• Este turno tiene acciones pendientes de confirmar en el backend.'}
+              </p>
+            )}
 
-            {!mensaje.aplicada ? (
+            {!mensaje.aplicada && mensaje.resultadoAplicacion !== 'fallo' && mensaje.resultadoAplicacion !== 'parcial' ? (
               <Button
                 size="sm"
                 variant="primary"
                 className="mt-1 w-full"
-                onClick={() => void onAplicar(mensaje.id)}
+                onClick={() => void onAplicar(mensaje.idUI)}
                 disabled={disabled}
               >
                 Aplicar al diagrama
               </Button>
-            ) : (
+            ) : null}
+
+            {/* Resultado REAL de la aplicación (v4): antes se mostraba
+                "✓ Aplicado" aunque el ejecutor no pudiera aplicar nada. */}
+            {mensaje.resultadoAplicacion === 'ok' && (
               <p className="text-[10px] font-medium text-success">
-                ✓ Aplicado
+                ✓ Aplicado al diagrama
               </p>
+            )}
+            {mensaje.resultadoAplicacion === 'parcial' && (
+              <div className="mt-1 rounded border border-warning/30 bg-warning/5 p-1.5">
+                <p className="text-[10px] font-medium text-warning">
+                  ⚠ Aplicado parcialmente
+                </p>
+                {mensaje.detalleAplicacion && (
+                  <p className="mt-0.5 whitespace-pre-wrap text-[10px] text-warning/80">
+                    {mensaje.detalleAplicacion}
+                  </p>
+                )}
+              </div>
+            )}
+            {mensaje.resultadoAplicacion === 'fallo' && (
+              <div className="mt-1 rounded border border-danger/30 bg-danger/5 p-1.5">
+                <p className="text-[10px] font-medium text-danger">
+                  ✗ No se pudo aplicar al diagrama
+                </p>
+                {mensaje.detalleAplicacion && (
+                  <p className="mt-0.5 whitespace-pre-wrap text-[10px] text-danger/80">
+                    {mensaje.detalleAplicacion}
+                  </p>
+                )}
+                <p className="mt-1 text-[10px] text-danger/70">
+                  Pedile al Agente la acción de nuevo en un mensaje.
+                </p>
+              </div>
             )}
           </div>
         )}
@@ -278,7 +324,8 @@ function EmptyChat() {
       </p>
       <p className="max-w-[220px] text-xs text-surface-500">
         Chat GRUPAL del diagrama: los desarrolladores y el Agente Dev
-        conversan acá; todos ven los mensajes y las respuestas en vivo.
+        conversan acá; todos ven los mensajes y las respuestas en vivo, y
+        la conversación queda guardada como histórico.
       </p>
     </div>
   );

@@ -28,17 +28,34 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Button from '@/components/Button';
 import { aiVisionApi } from '@/api';
 import { useDiagramaStore, toast } from '@/store';
-import type { ClaseUML, Id, RelacionUML, TipoRelacion } from '@/types';
+import type {
+  AtributoUMLCreate,
+  ClaseUML,
+  Id,
+  OperacionUMLCreate,
+  RelacionUML,
+  TipoRelacion,
+  UmlVisibility,
+} from '@/types';
 
 // ======================================================================
 // Tipos
 // ======================================================================
 interface ResultadoVision {
-  clases: ClaseUML[];
+  clases: ClaseVision[];
   relaciones: RelacionUML[];
   advertencias: string[];
   confianza: number | null;
 }
+
+/** Clase del payload de visión (local o del respaldo LLM v4): puede traer
+ *  atributos/operaciones completos; el cliente los inserta al crear. */
+type ClaseVision = Partial<ClaseUML> & {
+  id: Id;
+  nombre?: string;
+  atributos?: Array<Record<string, unknown>>;
+  operaciones?: Array<Record<string, unknown>>;
+};
 
 /** Relación del payload de visión: puede traer la clase de asociación
  *  (tabla intermedia M:N) por NOMBRE — aquí se resuelve a id. */
@@ -77,6 +94,61 @@ function posAleatoria(baseX: number, baseY: number): { pos_x: number; pos_y: num
   };
 }
 
+const VISIBILIDADES: readonly UmlVisibility[] = ['+', '-', '#', '~'];
+
+function visibilidadUml(valor: unknown): UmlVisibility {
+  return (VISIBILIDADES as readonly unknown[]).includes(valor)
+    ? (valor as UmlVisibility)
+    : '-';
+}
+
+/**
+ * v4: la visión ya NO inserta cajas vacías — los atributos y operaciones
+ * que el detector local (OCR) o el LLM reconocieron viajan anidados en el
+ * POST /clases (ClaseUMLCreate los acepta).
+ */
+function normalizarAtributos(brutos: unknown): AtributoUMLCreate[] {
+  if (!Array.isArray(brutos)) return [];
+  const limpios: AtributoUMLCreate[] = [];
+  for (let i = 0; i < brutos.length && limpios.length < 30; i++) {
+    const bruto = (brutos[i] ?? {}) as Record<string, unknown>;
+    const nombre = String(bruto.nombre ?? '').trim();
+    if (!nombre) continue;
+    limpios.push({
+      nombre: nombre.slice(0, 100),
+      tipo_dato: String(bruto.tipo_dato ?? 'str').trim().slice(0, 50) || 'str',
+      visibilidad: visibilidadUml(bruto.visibilidad),
+      es_estatico: Boolean(bruto.es_estatico),
+      valor_defecto:
+        bruto.valor_defecto !== null && bruto.valor_defecto !== undefined
+          ? String(bruto.valor_defecto).slice(0, 100)
+          : null,
+      orden: typeof bruto.orden === 'number' ? bruto.orden : i,
+    });
+  }
+  return limpios;
+}
+
+function normalizarOperaciones(brutos: unknown): OperacionUMLCreate[] {
+  if (!Array.isArray(brutos)) return [];
+  const limpios: OperacionUMLCreate[] = [];
+  for (let i = 0; i < brutos.length && limpios.length < 30; i++) {
+    const bruto = (brutos[i] ?? {}) as Record<string, unknown>;
+    const nombre = String(bruto.nombre ?? '').trim();
+    if (!nombre) continue;
+    const retorno = String(bruto.tipo_retorno ?? '').trim();
+    limpios.push({
+      nombre: nombre.slice(0, 150),
+      tipo_retorno: retorno ? retorno.slice(0, 50) : undefined,
+      visibilidad: visibilidadUml(bruto.visibilidad) === '-' ? '+' : visibilidadUml(bruto.visibilidad),
+      es_estatico: Boolean(bruto.es_estatico),
+      orden: typeof bruto.orden === 'number' ? bruto.orden : i,
+      parametros: [],
+    });
+  }
+  return limpios;
+}
+
 export function AIImageUpload({
   diagramaId,
   disabled = false,
@@ -113,8 +185,12 @@ export function AIImageUpload({
         );
         // diagrama_reconstruido es dict[str, Any] en el backend:
         // defensas al leer claves, como cualquier payload externo.
+        // (El cast v4: el payload puede venir del detector local o del
+        // respaldo LLM, y en ambos caso trae atributos/operaciones como
+        // dicts libres; el tipado estricto lo aplica normalizarAtributos.)
         setResultado({
-          clases: resp.diagrama_reconstruido?.clases ?? [],
+          clases:
+            ((resp.diagrama_reconstruido?.clases ?? []) as unknown) as ClaseVision[],
           relaciones: resp.diagrama_reconstruido?.relaciones ?? [],
           advertencias: resp.advertencias ?? [],
           confianza: resp.confianza,
@@ -198,6 +274,8 @@ export function AIImageUpload({
         const creada = await crearClase({
           nombre,
           ...posAleatoria(200, 150),
+          atributos: normalizarAtributos(c.atributos),
+          operaciones: normalizarOperaciones(c.operaciones),
         });
         mapaIds.set(c.id, creada.id);
         mapaNombre.set(nombre.toLowerCase(), creada.id);

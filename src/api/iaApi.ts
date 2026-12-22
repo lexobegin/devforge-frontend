@@ -53,6 +53,13 @@ export interface PromptIARequest {
 /** Acción estructurada que la IA propone ejecutar sobre el diagrama. */
 export interface AccionIAPropuesta {
   /**
+   * v4: id del documento AccionIA (estado PROPUESTA) ya persistido.
+   * Con esto el cliente confirma DIRECTAMENTE por id (POST
+   * /ia/acciones/confirmar) sin necesidad de listar por mensaje.
+   * Undefined solo en turnos viejos guardados en historial.
+   */
+  id?: string;
+  /**
    * Mismo vocabulario que tipo_operacion de la cola offline:
    * 'CREAR_CLASE', 'MODIFICAR_ATRIBUTO', 'ELIMINAR_RELACION', … (máx 50).
    */
@@ -72,6 +79,13 @@ export interface RespuestaIA {
   texto_respuesta: string;
   acciones_propuestas: AccionIAPropuesta[];
   requiere_confirmacion: boolean;
+  /**
+   * v4.4 — TRUE cuando el CANAL ya aplicó las acciones pendientes en el
+   * mismo turno (confirmación por texto: "confirmado", "ok crealo",
+   * "dale"…). Las acciones_propuestas viajan ya APLICADAS: la burbuja no
+   * muestra el botón y el cliente recarga el lienzo directamente.
+   */
+  acciones_aplicadas?: boolean;
 }
 
 /**
@@ -122,6 +136,15 @@ export interface MensajeChatCanal {
   origen: OrigenMensaje;
   modelo: string | null;
   created_at: ISODateString;
+  /** v4.3 — nombre visible del autor (nombre_completo del Usuario);
+   *  el historial del canal grupal lo muestra en cada burbuja. */
+  autor?: string | null;
+  /**
+   * v4.4 — turno ASISTENTE con AccionIA PROPUESTA sin resolver en el
+   * backend: la burbuja muestra el botón "Aplicar al diagrama" y al
+   * pulsarlo se listan las acciones por idMensaje.
+   */
+  tiene_acciones_pendientes?: boolean;
 }
 
 // ======================================================================
@@ -143,9 +166,10 @@ export const iaApi = {
   },
 
   /**
-   * Confirma las acciones propuestas por el agente (solo el autor del
-   * prompt puede confirmar). Devuelve CADA acción con su estado final
-   * (APLICADA o FALLIDA; los fallos van en detalle_resultado).
+   * Confirma las acciones propuestas por el agente (el autor del turno o
+   * cualquier miembro EDITOR del proyecto — canal grupal v4.4). Devuelve
+   * CADA acción con su estado final (APLICADA o FALLIDA; los fallos van
+   * en detalle_resultado).
    */
   confirmarAcciones(
     idMensaje: Id,
@@ -160,7 +184,8 @@ export const iaApi = {
 
   /**
    * Acciones propuestas en el turno de un mensaje (cualquiera que sea su
-   * estado). Solo el dueño del mensaje puede consultarlo.
+   * estado). El dueño del turno o cualquier miembro del proyecto puede
+   * consultarlo (canal grupal).
    */
   listarAccionesDeMensaje(
     idMensaje: Id,
